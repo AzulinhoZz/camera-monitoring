@@ -21,18 +21,32 @@ class InMemorySessionManager : SessionManager() {
     @Volatile var refreshTokenStr: String? = "valid_refresh_token"
     @Volatile var clearSessionCalled = false
     @Volatile var savedAccessToken: String? = null
+    @Volatile var savedFullName: String? = null
+    @Volatile var savedRole: String? = null
+    @Volatile var updatedRole: String? = null
 
     override fun getAccessToken(): String? = token
 
+    override fun isLoggedIn(): Boolean = token != null
+
     override fun getSession(): SessionData? {
         val t = token ?: return null
-        return SessionData(t, refreshTokenStr, "user_123", "admin@cameramonitoring.com", "Conductor Demo")
+        return SessionData(t, refreshTokenStr, "user_123", "admin@cameramonitoring.com", "Conductor Demo", "conductor")
     }
 
-    override fun saveSession(accessToken: String, refreshToken: String?, userId: String, userEmail: String?, fullName: String?) {
+    override fun updateProfile(fullName: String?, role: String?) {
+        if (fullName != null) savedFullName = fullName
+        if (role != null) updatedRole = role
+    }
+
+    override fun getUserRole(): String = updatedRole ?: savedRole ?: "conductor"
+
+    override fun saveSession(accessToken: String, refreshToken: String?, userId: String, userEmail: String?, fullName: String?, role: String?) {
         this.token = accessToken
         this.refreshTokenStr = refreshToken
         this.savedAccessToken = accessToken
+        this.savedFullName = fullName
+        this.savedRole = role
     }
 
     override fun clearSession() {
@@ -96,7 +110,7 @@ class TokenAuthenticatorTest {
                 """{
                     "access_token": "new_refreshed_token",
                     "refresh_token": "new_refresh_token",
-                    "user": {"id": "user_123", "email": "admin@cameramonitoring.com"}
+                    "user": {"id": "user_123", "email": "admin@cameramonitoring.com", "role": "administrador_flota"}
                 }"""
             )
         )
@@ -121,6 +135,8 @@ class TokenAuthenticatorTest {
         assertEquals(200, response.code)
         assertFalse(sessionExpiredCalled)
         assertEquals("new_refreshed_token", sessionManager.savedAccessToken)
+        assertEquals("Conductor Demo", sessionManager.savedFullName)
+        assertEquals("administrador_flota", sessionManager.savedRole)
     }
 
     @Test

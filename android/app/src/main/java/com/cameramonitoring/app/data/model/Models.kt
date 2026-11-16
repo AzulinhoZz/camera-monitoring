@@ -39,10 +39,16 @@ data class FCMTokenRequest(
 )
 
 data class SupabaseAuthResponse(
-    @SerializedName("access_token") val accessToken: String?,
-    @SerializedName("refresh_token") val refreshToken: String?,
-    @SerializedName("user") val user: SupabaseUser?,
-    val message: String? = null
+    @SerializedName("access_token") val accessToken: String? = null,
+    @SerializedName("refresh_token") val refreshToken: String? = null,
+    @SerializedName("user") val user: SupabaseUser? = null,
+    val message: String? = null,
+    val session: SupabaseSession? = null
+)
+
+data class SupabaseSession(
+    @SerializedName("access_token") val accessToken: String? = null,
+    @SerializedName("refresh_token") val refreshToken: String? = null
 )
 
 data class SupabaseUser(

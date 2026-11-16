@@ -52,6 +52,28 @@ def get_user_fcm_tokens(user_id: str) -> List[str]:
     return []
 
 
+def _is_invalid_token_error(error: Exception) -> bool:
+    """Only permanently invalid tokens should be forgotten.
+
+    Transient failures (quota, timeouts, internal errors) must keep the token
+    so the device can receive alerts once the service recovers.
+    """
+    code = getattr(error, "code", None)
+    if isinstance(code, str):
+        normalized = code.lower().replace("_", "-")
+        if normalized in {"unregistered", "invalid-argument", "invalid-registration-token"}:
+            return True
+
+    text = str(error).lower()
+    return any(marker in text for marker in (
+        "unregistered",
+        "not-registered",
+        "invalid-registration-token",
+        "registration-token-not-registered",
+        "requested entity was not found",
+    ))
+
+
 def remove_fcm_token(fcm_token: str):
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_SECRET_KEY")
@@ -66,11 +88,14 @@ def remove_fcm_token(fcm_token: str):
         logger.error(f"Failed to delete invalid FCM token: {e}")
 
 
-def send_motion_push_notification(
+def _send_push_notification(
     user_id: str,
     camera_id: str,
     camera_name: str,
-    description: str
+    description: str,
+    event_id: Optional[str],
+    event_type: str,
+    title: str,
 ):
     tokens = get_user_fcm_tokens(user_id)
     if not tokens:
@@ -85,17 +110,22 @@ def send_motion_push_notification(
     try:
         from firebase_admin import messaging
 
+        data = {
+            "camera_id": camera_id,
+            "camera_name": camera_name,
+            "event_type": event_type,
+            "description": description,
+        }
+        if event_id:
+            data["event_id"] = event_id
+
         for token in tokens:
             message = messaging.Message(
                 notification=messaging.Notification(
-                    title=f"¡Alerta en {camera_name}!",
+                    title=title,
                     body=description,
                 ),
-                data={
-                    "camera_id": camera_id,
-                    "camera_name": camera_name,
-                    "event_type": "motion_detected",
-                },
+                data=data,
                 token=token,
             )
 
@@ -104,8 +134,44 @@ def send_motion_push_notification(
                 logger.info(f"Successfully sent FCM notification to {token[:15]}...: {response}")
             except Exception as send_err:
                 logger.warning(f"Error sending FCM message to {token[:15]}...: {send_err}")
-                # Remove expired or invalid token
-                remove_fcm_token(token)
+                if _is_invalid_token_error(send_err):
+                    remove_fcm_token(token)
 
     except Exception as e:
         logger.error(f"Failed to send FCM push notification: {e}")
+
+
+def send_motion_push_notification(
+    user_id: str,
+    camera_id: str,
+    camera_name: str,
+    description: str,
+    event_id: Optional[str] = None,
+):
+    _send_push_notification(
+        user_id=user_id,
+        camera_id=camera_id,
+        camera_name=camera_name,
+        description=description,
+        event_id=event_id,
+        event_type="motion_detected",
+        title=f"¡Alerta en {camera_name}!",
+    )
+
+
+def send_gun_push_notification(
+    user_id: str,
+    camera_id: str,
+    camera_name: str,
+    description: str,
+    event_id: Optional[str] = None,
+):
+    _send_push_notification(
+        user_id=user_id,
+        camera_id=camera_id,
+        camera_name=camera_name,
+        description=description,
+        event_id=event_id,
+        event_type="gun_detected",
+        title=f"¡Posible arma detectada en {camera_name}!",
+    )

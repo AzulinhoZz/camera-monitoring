@@ -1,6 +1,7 @@
 package com.cameramonitoring.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +10,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.cameramonitoring.app.data.local.SessionManager
 import com.cameramonitoring.app.data.remote.ApiClient
@@ -21,6 +25,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    private var pendingCameraId by mutableStateOf<String?>(null)
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -36,14 +42,24 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        pendingCameraId = intent?.getStringExtra(EXTRA_CAMERA_ID)
         requestNotificationPermission()
         initFCMToken()
 
         setContent {
             CameraMonitoringTheme {
-                AppNavigation()
+                AppNavigation(
+                    initialCameraId = pendingCameraId,
+                    onInitialCameraConsumed = { pendingCameraId = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingCameraId = intent.getStringExtra(EXTRA_CAMERA_ID)
     }
 
     private fun requestNotificationPermission() {
@@ -59,8 +75,8 @@ class MainActivity : ComponentActivity() {
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                 if (task.isSuccessful && task.result != null) {
                     val token = task.result
-                    Log.i("MainActivity", "FCM Token retrieved: ${token.take(20)}...")
-                    val sessionManager = SessionManager(applicationContext)
+                    Log.i("MainActivity", "FCM token retrieved")
+                    val sessionManager = SessionManager.getInstance(applicationContext)
                     sessionManager.saveFCMToken(token)
 
                     if (sessionManager.isLoggedIn()) {
@@ -75,5 +91,9 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             Log.w("MainActivity", "FirebaseMessaging not initialized yet: ${e.message}")
         }
+    }
+
+    companion object {
+        const val EXTRA_CAMERA_ID = "camera_id"
     }
 }

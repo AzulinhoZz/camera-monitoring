@@ -32,6 +32,9 @@ interface ApiService {
         @Body body: RefreshRequest
     ): Call<SupabaseAuthResponse>
 
+    @POST("auth/logout")
+    suspend fun logout(): Response<Map<String, Any>>
+
     @POST("auth/fcm-token")
     suspend fun registerFCMToken(
         @Body body: FCMTokenRequest

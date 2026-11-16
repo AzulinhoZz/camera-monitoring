@@ -1,8 +1,15 @@
 package com.cameramonitoring.app.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import android.os.Handler
+import android.os.Looper
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -13,14 +20,18 @@ import com.cameramonitoring.app.data.remote.ApiClient
 import com.cameramonitoring.app.data.repository.AuthRepository
 import com.cameramonitoring.app.data.repository.CameraRepository
 import com.cameramonitoring.app.data.repository.EventRepository
+import com.cameramonitoring.app.data.repository.AdminRepository
 import com.cameramonitoring.app.data.repository.StorageRepository
 import com.cameramonitoring.app.ui.account.AccountScreen
+import com.cameramonitoring.app.ui.admin.AdminPanelScreen
+import com.cameramonitoring.app.ui.admin.AdminViewModel
 import com.cameramonitoring.app.ui.auth.AuthViewModel
 import com.cameramonitoring.app.ui.auth.LoginScreen
 import com.cameramonitoring.app.ui.auth.RegisterScreen
 import com.cameramonitoring.app.ui.auth.WelcomeScreen
 import com.cameramonitoring.app.ui.cameras.AddCameraScreen
 import com.cameramonitoring.app.ui.cameras.AddCameraViewModel
+import com.cameramonitoring.app.ui.common.MainTab
 import com.cameramonitoring.app.ui.dashboard.DashboardScreen
 import com.cameramonitoring.app.ui.dashboard.DashboardViewModel
 import com.cameramonitoring.app.ui.events.EventHistoryScreen
@@ -40,40 +51,71 @@ object Destinations {
     const val EVENTS = "events"
     const val STORAGE = "storage"
     const val ACCOUNT = "account"
+    const val ADMIN = "admin"
 
     fun streamRoute(cameraId: String) = "stream/$cameraId"
 }
 
 @Composable
-fun AppNavigation() {
+fun AppNavigation(
+    initialCameraId: String? = null,
+    onInitialCameraConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val navController = rememberNavController()
 
-    val sessionManager = remember { SessionManager(context) }
-    val apiService = remember {
-        ApiClient.getApiService(
-            sessionManager = sessionManager,
-            onSessionExpired = {
-                navController.navigate(Destinations.WELCOME) {
-                    popUpTo(0) { inclusive = true }
-                }
-            }
-        )
-    }
+    val sessionManager = remember { SessionManager.getInstance(context) }
+    val apiService = remember { ApiClient.getApiService(sessionManager) }
 
     val authRepository = remember { AuthRepository(apiService, sessionManager) }
     val cameraRepository = remember { CameraRepository(apiService) }
     val eventRepository = remember { EventRepository(apiService) }
     val storageRepository = remember { StorageRepository(apiService) }
+    val adminRepository = remember { AdminRepository(apiService) }
 
     val authViewModel = remember { AuthViewModel(authRepository) }
+
+    // Keep the singleton pointed at the current NavController and always navigate on the main thread.
+    SideEffect {
+        ApiClient.onSessionExpired = {
+            Handler(Looper.getMainLooper()).post {
+                authViewModel.onSessionExpired()
+                navController.navigate(Destinations.WELCOME) {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
+        }
+    }
     val dashboardViewModel = remember { DashboardViewModel(cameraRepository) }
     val addCameraViewModel = remember { AddCameraViewModel(cameraRepository) }
     val liveStreamViewModel = remember { LiveStreamViewModel(cameraRepository, eventRepository) }
     val eventHistoryViewModel = remember { EventHistoryViewModel(eventRepository, storageRepository) }
     val storageViewModel = remember { StorageViewModel(storageRepository) }
+    val adminViewModel = remember { AdminViewModel(adminRepository) }
+
+    val userRole by authViewModel.userRole.collectAsState()
+
+    // Refresh the profile at startup so role changes (e.g. a newly promoted
+    // fleet admin) are visible without forcing a logout/login.
+    LaunchedEffect(Unit) {
+        authViewModel.refreshProfile()
+    }
 
     val startDestination = if (authRepository.isLoggedIn()) Destinations.DASHBOARD else Destinations.WELCOME
+
+    val navigateToTab: (MainTab) -> Unit = { tab ->
+        val route = when (tab) {
+            MainTab.CAMERAS -> Destinations.DASHBOARD
+            MainTab.EVENTS -> Destinations.EVENTS
+            MainTab.STORAGE -> Destinations.STORAGE
+            MainTab.ACCOUNT -> Destinations.ACCOUNT
+        }
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -103,7 +145,14 @@ fun AppNavigation() {
                 viewModel = authViewModel,
                 onBackClick = { navController.popBackStack() },
                 onRegisterSuccess = {
-                    navController.navigate(Destinations.DASHBOARD) {
+                    // With email confirmation enabled Supabase returns no session;
+                    // send the user to login instead of an unauthenticated dashboard.
+                    val destination = if (authRepository.isLoggedIn()) {
+                        Destinations.DASHBOARD
+                    } else {
+                        Destinations.LOGIN
+                    }
+                    navController.navigate(destination) {
                         popUpTo(Destinations.WELCOME) { inclusive = true }
                     }
                 }
@@ -117,9 +166,7 @@ fun AppNavigation() {
                 userEmail = authViewModel.getUserEmail(),
                 onAddCameraClick = { navController.navigate(Destinations.ADD_CAMERA) },
                 onCameraSelect = { cameraId -> navController.navigate(Destinations.streamRoute(cameraId)) },
-                onEventsClick = { navController.navigate(Destinations.EVENTS) },
-                onStorageClick = { navController.navigate(Destinations.STORAGE) },
-                onAccountClick = { navController.navigate(Destinations.ACCOUNT) }
+                onNavigateTab = navigateToTab
             )
         }
 
@@ -148,15 +195,14 @@ fun AppNavigation() {
         composable(Destinations.EVENTS) {
             EventHistoryScreen(
                 viewModel = eventHistoryViewModel,
-                onBackClick = { navController.popBackStack() },
-                onStorageClick = { navController.navigate(Destinations.STORAGE) }
+                onNavigateTab = navigateToTab
             )
         }
 
         composable(Destinations.STORAGE) {
             StorageManagementScreen(
                 viewModel = storageViewModel,
-                onBackClick = { navController.popBackStack() }
+                onNavigateTab = navigateToTab
             )
         }
 
@@ -164,6 +210,9 @@ fun AppNavigation() {
             AccountScreen(
                 userEmail = authViewModel.getUserEmail(),
                 userFullName = authViewModel.getUserFullName(),
+                isFleetAdmin = userRole == "administrador_flota",
+                onNavigateTab = navigateToTab,
+                onAdminClick = { navController.navigate(Destinations.ADMIN) },
                 onLogoutClick = {
                     authViewModel.logout()
                     navController.navigate(Destinations.WELCOME) {
@@ -171,6 +220,23 @@ fun AppNavigation() {
                     }
                 }
             )
+        }
+
+        composable(Destinations.ADMIN) {
+            AdminPanelScreen(
+                viewModel = adminViewModel,
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+    }
+
+    LaunchedEffect(initialCameraId) {
+        val cameraId = initialCameraId
+        if (!cameraId.isNullOrBlank() && authRepository.isLoggedIn()) {
+            navController.navigate(Destinations.streamRoute(cameraId))
+        }
+        if (!cameraId.isNullOrBlank()) {
+            onInitialCameraConsumed()
         }
     }
 }

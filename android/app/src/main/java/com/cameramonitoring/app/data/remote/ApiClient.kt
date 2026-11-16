@@ -1,5 +1,6 @@
 package com.cameramonitoring.app.data.remote
 
+import com.cameramonitoring.app.BuildConfig
 import com.cameramonitoring.app.data.local.SessionManager
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -10,17 +11,27 @@ import java.util.concurrent.TimeUnit
 
 object ApiClient {
 
-    private const val BASE_URL = "http://10.0.2.2:8000/"
+    private val baseUrl: String = BuildConfig.API_BASE_URL
 
     private var apiService: ApiService? = null
+
+    @Volatile
+    var onSessionExpired: (() -> Unit)? = null
 
     fun getApiService(
         sessionManager: SessionManager,
         onSessionExpired: (() -> Unit)? = null
     ): ApiService {
+        if (onSessionExpired != null) {
+            this.onSessionExpired = onSessionExpired
+        }
         if (apiService == null) {
             val logging = HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.HEADERS
+                level = if (BuildConfig.DEBUG) {
+                    HttpLoggingInterceptor.Level.HEADERS
+                } else {
+                    HttpLoggingInterceptor.Level.NONE
+                }
                 redactHeader("Authorization")
                 redactHeader("Cookie")
             }
@@ -39,8 +50,8 @@ object ApiClient {
 
             val tokenAuthenticator = TokenAuthenticator(
                 sessionManager = sessionManager,
-                baseUrl = BASE_URL,
-                onSessionExpired = onSessionExpired
+                baseUrl = baseUrl,
+                onSessionExpired = { this.onSessionExpired?.invoke() }
             )
 
             val okHttpClient = OkHttpClient.Builder()
@@ -53,7 +64,7 @@ object ApiClient {
                 .build()
 
             val retrofit = Retrofit.Builder()
-                .baseUrl(BASE_URL)
+                .baseUrl(baseUrl)
                 .client(okHttpClient)
                 .addConverterFactory(GsonConverterFactory.create())
                 .build()

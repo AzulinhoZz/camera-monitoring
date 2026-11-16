@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
@@ -16,13 +17,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cameramonitoring.app.ui.common.AppBottomBar
+import com.cameramonitoring.app.ui.common.MainTab
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(
     userEmail: String,
     userFullName: String,
-    onLogoutClick: () -> Unit
+    onNavigateTab: (MainTab) -> Unit,
+    onLogoutClick: () -> Unit,
+    isFleetAdmin: Boolean = false,
+    onAdminClick: () -> Unit = {}
 ) {
     var showLogoutDialog by remember { mutableStateOf(false) }
 
@@ -34,6 +40,9 @@ fun AccountScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
+        },
+        bottomBar = {
+            AppBottomBar(selected = MainTab.ACCOUNT, onSelect = onNavigateTab)
         }
     ) { paddingValues ->
         Box(
@@ -113,11 +122,52 @@ fun AccountScreen(
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Text(
-                            text = "Las cámaras y grabaciones de su unidad de transporte son privadas y solo pueden ser consultadas desde su cuenta autenticada. No se incluye reconocimiento facial ni monitoreo de pasajeros.",
+                            text = "Las cámaras y grabaciones de tu unidad son privadas y solo se pueden consultar desde tu cuenta. No se incluye reconocimiento facial ni monitoreo de pasajeros.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 18.sp
                         )
+                    }
+                }
+
+                if (isFleetAdmin) {
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Card(
+                        onClick = onAdminClick,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column {
+                                Text(
+                                    text = "Administración de flota",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    text = "Conductores, unidades y accesos a cámaras",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -144,7 +194,7 @@ fun AccountScreen(
             AlertDialog(
                 onDismissRequest = { showLogoutDialog = false },
                 title = { Text("¿Cerrar sesión?", fontWeight = FontWeight.Bold) },
-                text = { Text("¿Está seguro de que desea salir de su cuenta?") },
+                text = { Text("¿Seguro que quieres salir de tu cuenta?") },
                 confirmButton = {
                     Button(
                         onClick = {

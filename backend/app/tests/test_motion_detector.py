@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import MagicMock, patch
 import numpy as np
 import cv2
 from app.motion_detector import MotionDetectorWorker, MotionDetectorManager
@@ -63,7 +64,7 @@ class TestMotionDetector(unittest.TestCase):
         logged_events = []
 
         class TestWorker(MotionDetectorWorker):
-            def log_event_to_db(self, description):
+            def log_event_to_db(self, description, frame=None, event_type="motion_detected"):
                 logged_events.append(description)
 
         worker = TestWorker(camera_id="cam_test", rtsp_url="rtsp://fake", cooldown_seconds=5.0)
@@ -83,6 +84,62 @@ class TestMotionDetector(unittest.TestCase):
             worker.log_event_to_db("Event 2")
 
         self.assertEqual(len(logged_events), 1) # Allowed!
+
+    def test_schedule_inactive_resets_background_reference(self):
+        """Inactive schedules must drop the background frame to avoid false alerts on resume."""
+        worker = MotionDetectorWorker(
+            camera_id="cam_test",
+            rtsp_url="rtsp://fake",
+            schedule_type="scheduled",
+            schedule_days=["mon"],
+            start_time="00:00:00",
+            end_time="00:00:01",
+            timezone="UTC",
+        )
+
+        frame = create_blank_frame()
+        with patch("app.motion_detector.is_schedule_active", return_value=False):
+            detected, area, background = worker.process_frame(frame, frame)
+
+        self.assertFalse(detected)
+        self.assertEqual(area, 0)
+        self.assertIsNone(background)
+
+    def test_log_event_dispatches_evidence_clip_and_push(self):
+        """A detected event must fan out to evidence upload, clip recording and FCM push."""
+        worker = MotionDetectorWorker(camera_id="cam_test", rtsp_url="rtsp://fake")
+
+        client = MagicMock()
+        cameras_table = MagicMock()
+        cameras_table.select.return_value.eq.return_value.execute.return_value.data = [
+            {"id": "cam_test", "name": "Entrada", "user_id": "user_1"}
+        ]
+        events_table = MagicMock()
+        events_table.insert.return_value.execute.return_value.data = [{"id": "ev_1"}]
+        client.table.side_effect = lambda name: cameras_table if name == "cameras" else events_table
+
+        frame = create_blank_frame()
+        with patch("app.motion_detector.create_client", return_value=client), \
+             patch("app.motion_detector.dispatch_evidence_upload") as mock_evidence, \
+             patch("app.motion_detector.dispatch_clip_recording") as mock_clip, \
+             patch("app.motion_detector.send_motion_push_notification") as mock_push:
+            worker.log_event_to_db("Movimiento detectado", frame=frame)
+
+        events_table.insert.assert_called_once_with({
+            "camera_id": "cam_test",
+            "event_type": "motion_detected",
+            "description": "Movimiento detectado",
+        })
+        mock_evidence.assert_called_once()
+        mock_clip.assert_called_once()
+        self.assertEqual(mock_clip.call_args.kwargs["event_id"], "ev_1")
+        mock_push.assert_called_once_with(
+            user_id="user_1",
+            camera_id="cam_test",
+            camera_name="Entrada",
+            description="Movimiento detectado",
+            event_id="ev_1",
+        )
 
     def test_manager_start_stop(self):
         """Test 5: MotionDetectorManager start, status, update, and stop lifecycle."""

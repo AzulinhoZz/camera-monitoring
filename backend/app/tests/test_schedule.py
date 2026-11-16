@@ -71,5 +71,27 @@ class TestScheduleEvaluator(unittest.TestCase):
             dt_override=dt_day
         ))
 
+    def test_invalid_time_strings_disable_window_instead_of_crashing(self):
+        days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+        self.assertFalse(is_schedule_active(
+            schedule_type="scheduled",
+            schedule_days=days,
+            start_time_str="not-a-time",
+            end_time_str="18:00:00",
+            dt_override=datetime(2026, 10, 19, 10, 0, 0),
+        ))
+
+    def test_out_of_range_time_strings_are_rejected(self):
+        days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+        self.assertFalse(is_schedule_active(
+            schedule_type="scheduled",
+            schedule_days=days,
+            start_time_str="25:99",
+            end_time_str="18:00:00",
+            dt_override=datetime(2026, 10, 19, 10, 0, 0),
+        ))
+
 if __name__ == "__main__":
     unittest.main()

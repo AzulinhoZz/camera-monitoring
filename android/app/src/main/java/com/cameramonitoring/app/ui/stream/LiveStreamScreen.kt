@@ -1,7 +1,11 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.cameramonitoring.app.ui.stream
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -39,11 +44,24 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import android.content.Intent
+import android.net.Uri
+import com.cameramonitoring.app.data.local.SessionManager
 import com.cameramonitoring.app.data.model.CameraEvent
 import com.cameramonitoring.app.data.model.DetectionZone
 import com.cameramonitoring.app.data.model.NormalizedPoint
+import com.cameramonitoring.app.ui.common.SecureScreen
+import com.cameramonitoring.app.ui.common.formatEventTimestamp
+import com.cameramonitoring.app.ui.common.isAllowedMediaUrl
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,25 +73,70 @@ fun LiveStreamScreen(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
 
+    // Keep stream frames out of screenshots and the recent-apps thumbnail.
+    SecureScreen()
+
     LaunchedEffect(cameraId) {
         viewModel.loadCamera(cameraId)
     }
 
     var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+    var playbackRetryKey by remember { mutableIntStateOf(0) }
+    var hasRenderedFrame by remember { mutableStateOf(false) }
+    var autoRetryAttempts by remember { mutableIntStateOf(0) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showZoneEditorDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val statusMessage = (uiState as? StreamUiState.Success)?.statusMessage
+    LaunchedEffect(statusMessage) {
+        if (!statusMessage.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(statusMessage)
+            viewModel.dismissStatusMessage()
+        }
+    }
 
     DisposableEffect(Unit) {
-        val player = ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
+        onDispose { viewModel.stopPolling() }
+    }
+
+    DisposableEffect(Unit) {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                1_000,
+                3_000,
+                500,
+                1_000
+            )
+            .setBackBuffer(0, false)
+            .build()
+        val player = ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                playWhenReady = true
+            }
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                hasRenderedFrame = false
+                playbackError = "No se pudo reproducir la transmisión en vivo."
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasRenderedFrame = true
+            }
         }
+        player.addListener(listener)
         exoPlayer = player
         onDispose {
+            player.removeListener(listener)
             player.release()
         }
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -84,7 +147,7 @@ fun LiveStreamScreen(
                             fontSize = 18.sp
                         )
                         Text(
-                            text = "Monitoreo Persistente en Supabase",
+                            text = "Vigilancia con detección de movimiento",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -127,7 +190,7 @@ fun LiveStreamScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.height(12.dp))
-                            Text("CONSULTANDO ESTADO EN SUPABASE...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Cargando cámara...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -158,15 +221,94 @@ fun LiveStreamScreen(
                     }
                 }
                 is StreamUiState.Success -> {
-                    val streamUrl = state.camera.hlsUrl ?: "http://10.0.2.2:8888/camara1/index.m3u8"
+                    val streamUrl = state.camera.hlsUrl
 
-                    LaunchedEffect(streamUrl) {
-                        exoPlayer?.let { player ->
-                            val mediaItem = MediaItem.fromUri(streamUrl)
-                            player.setMediaItem(mediaItem)
-                            player.prepare()
-                            player.play()
+                    LaunchedEffect(streamUrl, playbackRetryKey) {
+                        val player = exoPlayer ?: return@LaunchedEffect
+                        val mediaUrl = streamUrl
+                        if (mediaUrl == null || !isAllowedMediaUrl(mediaUrl)) {
+                            playbackError = "Esta cámara no tiene una transmisión configurada."
+                            return@LaunchedEffect
                         }
+                        playbackError = null
+                        hasRenderedFrame = false
+                        val liveItem = MediaItem.Builder()
+                            .setUri(mediaUrl)
+                            .setLiveConfiguration(
+                                MediaItem.LiveConfiguration.Builder()
+                                    .setTargetOffsetMs(1_500)
+                                    .setMinPlaybackSpeed(0.96f)
+                                    .setMaxPlaybackSpeed(1.04f)
+                                    .build()
+                            )
+                            .build()
+                        // MediaMTX authorizes every HLS request, so the Supabase
+                        // access token travels as a Bearer header.
+                        val accessToken = SessionManager.getInstance(context).getAccessToken()
+                        val headers = if (accessToken.isNullOrBlank()) {
+                            emptyMap()
+                        } else {
+                            mapOf("Authorization" to "Bearer $accessToken")
+                        }
+                        val dataSourceFactory = DefaultHttpDataSource.Factory()
+                            .setDefaultRequestProperties(headers)
+                            .setAllowCrossProtocolRedirects(true)
+                        val mediaSource = HlsMediaSource.Factory(dataSourceFactory)
+                            .setAllowChunklessPreparation(true)
+                            .createMediaSource(liveItem)
+                        player.setMediaSource(mediaSource)
+                        player.prepare()
+                        player.play()
+                    }
+
+                    // Live sources (e.g. a phone camera) drop and come back; retry quietly.
+                    LaunchedEffect(playbackError) {
+                        if (playbackError != null && autoRetryAttempts < 3) {
+                            delay(10_000)
+                            autoRetryAttempts += 1
+                            playbackError = null
+                            playbackRetryKey += 1
+                            viewModel.loadCamera(cameraId)
+                        }
+                    }
+
+                    state.gunAlert?.let { gunEvent ->
+                        AlertDialog(
+                            onDismissRequest = { viewModel.dismissGunAlert() },
+                            icon = {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            title = { Text("Posible arma detectada") },
+                            text = {
+                                Text(
+                                    (gunEvent.description ?: "Se detectó un arma en la cámara.") +
+                                        "\n\n¿Deseas llamar a la policía?"
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_DIAL, Uri.parse("tel:911"))
+                                            )
+                                        }
+                                        viewModel.dismissGunAlert()
+                                    }
+                                ) {
+                                    Text("Llamar a la policía")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { viewModel.dismissGunAlert() }) {
+                                    Text("Ahora no")
+                                }
+                            }
+                        )
                     }
 
                     LazyColumn(
@@ -192,33 +334,86 @@ fun LiveStreamScreen(
                                                 useController = true
                                             }
                                         },
+                                        update = { playerView ->
+                                            playerView.useController = playbackError == null
+                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
 
-                                    Surface(
-                                        color = Color.Black.copy(alpha = 0.65f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier
-                                            .padding(12.dp)
-                                            .align(Alignment.TopStart)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                    if (playbackError == null && hasRenderedFrame) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .padding(12.dp)
+                                                .align(Alignment.TopStart)
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFF10B981))
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF10B981))
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "EN VIVO",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    playbackError?.let { message ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.92f))
+                                                .padding(24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Warning,
+                                                contentDescription = "Error de transmisión",
+                                                tint = Color(0xFFF59E0B),
+                                                modifier = Modifier.size(36.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Spacer(modifier = Modifier.height(10.dp))
                                             Text(
-                                                text = "EN VIVO",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White
+                                                text = message,
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
                                             )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "La vigilancia sigue activa. Revisa la conexión de la cámara e inténtalo de nuevo.",
+                                                color = Color.White.copy(alpha = 0.75f),
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Button(
+                                                onClick = {
+                                                    playbackError = null
+                                                    hasRenderedFrame = false
+                                                    autoRetryAttempts = 0
+                                                    playbackRetryKey += 1
+                                                    viewModel.loadCamera(cameraId)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color.White,
+                                                    contentColor = Color.Black
+                                                )
+                                            ) {
+                                                Text("Reintentar", fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
                                 }
@@ -244,7 +439,7 @@ fun LiveStreamScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Estado de Monitoreo OpenCV",
+                                            text = "Estado de vigilancia",
                                             fontSize = 16.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -288,8 +483,14 @@ fun LiveStreamScreen(
 
                                     Spacer(modifier = Modifier.height(12.dp))
 
+                                    val presetLabel = when (state.sensitivityPreset) {
+                                        "low" -> "Baja"
+                                        "medium" -> "Media"
+                                        "high" -> "Alta"
+                                        else -> "Personalizada"
+                                    }
                                     Text(
-                                        text = "Sensibilidad: Preset ${state.sensitivityPreset.uppercase()} (Área=${state.minArea}px, Umbral=${state.threshold}, Cooldown=${state.cooldownSeconds}s)",
+                                        text = "Sensibilidad: $presetLabel · Pausa entre alertas: ${state.cooldownSeconds.toInt()} s",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -298,7 +499,11 @@ fun LiveStreamScreen(
                                     Spacer(modifier = Modifier.height(4.dp))
 
                                     Text(
-                                        text = "Programación: ${if (state.scheduleType == "24/7") "Continuo 24/7" else "Horario ${state.startTime.take(5)} - ${state.endTime.take(5)} (${state.timezone})"}",
+                                        text = if (state.scheduleType == "24/7") {
+                                            "Vigilancia continua las 24 horas"
+                                        } else {
+                                            "Vigilancia de ${state.startTime.take(5)} a ${state.endTime.take(5)} (${state.timezone})"
+                                        },
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -407,15 +612,19 @@ fun LiveStreamScreen(
                         ZoneEditorDialog(
                             cameraId = cameraId,
                             zones = state.zones,
+                            referenceImageUrl = state.referenceImageUrl,
                             onDismiss = { showZoneEditorDialog = false },
                             onSaveZone = { name, points ->
                                 viewModel.addZone(cameraId, name, points)
+                                showZoneEditorDialog = false
                             },
                             onDeleteZone = { zoneId ->
                                 viewModel.deleteZone(cameraId, zoneId)
+                                showZoneEditorDialog = false
                             },
                             onClearAllZones = {
                                 viewModel.clearAllZones(cameraId)
+                                showZoneEditorDialog = false
                             }
                         )
                     }
@@ -452,6 +661,7 @@ fun DetectionSettingsDialog(
     var startTimeVal by remember { mutableStateOf(state.startTime.take(5)) }
     var endTimeVal by remember { mutableStateOf(state.endTime.take(5)) }
     var timezoneVal by remember { mutableStateOf(state.timezone) }
+    var validationError by remember { mutableStateOf<String?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -508,7 +718,7 @@ fun DetectionSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("low" to "Baja", "medium" to "Media", "high" to "Alta", "custom" to "Pers.").forEach { (presetKey, label) ->
+                    listOf("low" to "Baja", "medium" to "Media", "high" to "Alta", "custom" to "Manual").forEach { (presetKey, label) ->
                         FilterChip(
                             selected = selectedPreset == presetKey,
                             onClick = {
@@ -526,21 +736,21 @@ fun DetectionSettingsDialog(
 
                 if (selectedPreset == "custom") {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("Área Mínima: $minAreaVal px", fontSize = 12.sp)
+                    Text("Tamaño mínimo del movimiento: $minAreaVal px", fontSize = 12.sp)
                     Slider(
                         value = minAreaVal.toFloat(),
                         onValueChange = { minAreaVal = it.toInt() },
                         valueRange = 100f..10000f
                     )
 
-                    Text("Umbral de Diferencia: $thresholdVal", fontSize = 12.sp)
+                    Text("Cambio mínimo de imagen: $thresholdVal", fontSize = 12.sp)
                     Slider(
                         value = thresholdVal.toFloat(),
                         onValueChange = { thresholdVal = it.toInt() },
                         valueRange = 5f..100f
                     )
 
-                    Text("Tiempo entre Alertas: ${cooldownVal.toInt()}s", fontSize = 12.sp)
+                    Text("Pausa entre alertas: ${cooldownVal.toInt()} s", fontSize = 12.sp)
                     Slider(
                         value = cooldownVal,
                         onValueChange = { cooldownVal = it },
@@ -580,18 +790,38 @@ fun DetectionSettingsDialog(
                     val allDays = listOf("mon" to "Lun", "tue" to "Mar", "wed" to "Mié", "thu" to "Jue", "fri" to "Vie", "sat" to "Sáb", "sun" to "Dom")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         allDays.forEach { (dayCode, label) ->
                             val isChecked = selectedDays.contains(dayCode)
-                            FilterChip(
-                                selected = isChecked,
-                                onClick = {
-                                    if (isChecked) selectedDays.remove(dayCode) else selectedDays.add(dayCode)
-                                },
-                                label = { Text(label, fontSize = 10.sp) },
-                                modifier = Modifier.weight(1f).padding(horizontal = 1.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isChecked) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surface
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isChecked) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        if (isChecked) selectedDays.remove(dayCode) else selectedDays.add(dayCode)
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (isChecked) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
                         }
                     }
 
@@ -604,7 +834,7 @@ fun DetectionSettingsDialog(
                         OutlinedTextField(
                             value = startTimeVal,
                             onValueChange = { startTimeVal = it },
-                            label = { Text("Hora Inicio (ej. 22:00)") },
+                            label = { Text("Hora de inicio (HH:mm)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -612,7 +842,7 @@ fun DetectionSettingsDialog(
                         OutlinedTextField(
                             value = endTimeVal,
                             onValueChange = { endTimeVal = it },
-                            label = { Text("Hora Fin (ej. 06:00)") },
+                            label = { Text("Hora de fin (HH:mm)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -623,9 +853,18 @@ fun DetectionSettingsDialog(
                     OutlinedTextField(
                         value = timezoneVal,
                         onValueChange = { timezoneVal = it },
-                        label = { Text("Zona Horaria IANA") },
+                        label = { Text("Zona horaria (ej. America/Mexico_City)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                validationError?.let { message ->
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp
                     )
                 }
 
@@ -633,6 +872,22 @@ fun DetectionSettingsDialog(
 
                 Button(
                     onClick = {
+                        if (scheduleTypeVal == "scheduled") {
+                            val timePattern = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+                            if (!timePattern.matches(startTimeVal) || !timePattern.matches(endTimeVal)) {
+                                validationError = "Usa el formato HH:mm para las horas (ej. 22:00)."
+                                return@Button
+                            }
+                            if (selectedDays.isEmpty()) {
+                                validationError = "Selecciona al menos un día de vigilancia."
+                                return@Button
+                            }
+                            if (timezoneVal.isBlank()) {
+                                validationError = "Indica una zona horaria (ej. America/Mexico_City)."
+                                return@Button
+                            }
+                        }
+                        validationError = null
                         val sTime = if (startTimeVal.length == 5) "$startTimeVal:00" else startTimeVal
                         val eTime = if (endTimeVal.length == 5) "$endTimeVal:00" else endTimeVal
                         onSaveConfig(
@@ -661,6 +916,7 @@ fun DetectionSettingsDialog(
 fun ZoneEditorDialog(
     cameraId: String,
     zones: List<DetectionZone>,
+    referenceImageUrl: String?,
     onDismiss: () -> Unit,
     onSaveZone: (name: String, points: List<NormalizedPoint>) -> Unit,
     onDeleteZone: (zoneId: String) -> Unit,
@@ -700,7 +956,11 @@ fun ZoneEditorDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Toque sobre el video para marcar los puntos del polígono (mínimo 3 puntos).",
+                    text = if (referenceImageUrl != null) {
+                        "Toca la imagen de referencia para marcar los puntos de la zona (mínimo 3)."
+                    } else {
+                        "Aún no hay una imagen de referencia. Toca el área para marcar los puntos de la zona (mínimo 3)."
+                    },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -726,6 +986,15 @@ fun ZoneEditorDialog(
                             }
                         }
                 ) {
+                    if (referenceImageUrl != null && isAllowedMediaUrl(referenceImageUrl)) {
+                        AsyncImage(
+                            model = referenceImageUrl,
+                            contentDescription = "Imagen de referencia de la cámara",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val w = size.width
                         val h = size.height
@@ -784,10 +1053,13 @@ fun ZoneEditorDialog(
 
                     if (draftPoints.isEmpty()) {
                         Text(
-                            text = "Toque aquí para dibujar los puntos de la zona",
-                            color = Color.White.copy(alpha = 0.6f),
+                            text = "Toca aquí para dibujar los puntos de la zona",
+                            color = Color.White,
                             fontSize = 12.sp,
-                            modifier = Modifier.align(Alignment.Center)
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                 }
@@ -836,7 +1108,7 @@ fun ZoneEditorDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                Text("Zonas Guardadas / Opciones", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Zonas guardadas", fontWeight = FontWeight.Bold, fontSize = 14.sp)
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -849,7 +1121,7 @@ fun ZoneEditorDialog(
                 ) {
                     Icon(Icons.Default.CropFree, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Detectar en toda la imagen (Restaurar sin zonas)")
+                    Text("Detectar en toda la imagen (quitar zonas)")
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -891,6 +1163,7 @@ fun ZoneEditorDialog(
 
 @Composable
 fun EventRowCard(event: CameraEvent) {
+    val isGunAlert = event.eventType == "gun_detected"
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -935,7 +1208,7 @@ fun EventRowCard(event: CameraEvent) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = event.detectedAt?.take(19)?.replace("T", " ") ?: "",
+                        text = formatEventTimestamp(event.detectedAt),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -944,9 +1217,10 @@ fun EventRowCard(event: CameraEvent) {
                 Spacer(modifier = Modifier.height(2.dp))
 
                 Text(
-                    text = event.description ?: "Movimiento detectado por OpenCV",
+                    text = event.description ?: if (isGunAlert) "Posible arma detectada" else "Movimiento detectado",
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontWeight = if (isGunAlert) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isGunAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

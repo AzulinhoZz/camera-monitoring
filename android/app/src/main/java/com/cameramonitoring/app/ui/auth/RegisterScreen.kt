@@ -47,13 +47,9 @@ fun RegisterScreen(
     var successMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(uiState) {
-        if (uiState is AuthUiState.Success) {
-            val msg = (uiState as AuthUiState.Success).message
-            if (!msg.isNullOrBlank() && msg != "Inicio de sesión exitoso") {
-                successMessage = msg
-            } else {
-                onRegisterSuccess()
-            }
+        val message = (uiState as? AuthUiState.Success)?.message
+        if (!message.isNullOrBlank()) {
+            successMessage = message
         }
     }
 

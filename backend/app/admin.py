@@ -8,6 +8,8 @@ from supabase import create_client
 from app.auth import get_current_user
 from app.permissions import get_supabase_client
 
+logger = logging.getLogger("admin")
+
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
 
@@ -32,6 +34,23 @@ def verify_fleet_admin(user: dict = Depends(get_current_user)) -> dict:
             detail="Acceso restringido. Se requiere rol de Administrador de Flota."
         )
     return user
+
+
+def _camera_scope(client, camera_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        res = client.table("cameras").select("id, user_id, organization_id").eq("id", camera_id).execute()
+    except Exception:
+        # organization_id only exists after migration 009.
+        res = client.table("cameras").select("id, user_id").eq("id", camera_id).execute()
+    return (res.data or [None])[0]
+
+
+def _profile_scope(client, user_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        res = client.table("profiles").select("id, organization_id").eq("id", user_id).execute()
+    except Exception:
+        res = client.table("profiles").select("id").eq("id", user_id).execute()
+    return (res.data or [None])[0]
 
 
 @router.get("/overview")
@@ -60,8 +79,9 @@ def get_fleet_overview(admin: dict = Depends(verify_fleet_admin)):
             "units_count": units_count,
             "cameras_count": cams_count,
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al obtener resumen de flota: {str(e)}")
+    except Exception:
+        logger.exception("Failed to build fleet overview")
+        raise HTTPException(status_code=500, detail="Error al obtener resumen de flota")
 
 
 @router.get("/drivers")
@@ -74,8 +94,9 @@ def list_drivers(admin: dict = Depends(verify_fleet_admin)):
     try:
         res = client.table("profiles").select("id, full_name, role, created_at").eq("organization_id", org_id).execute()
         return {"drivers": res.data or []}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al listar conductores: {str(e)}")
+    except Exception:
+        logger.exception("Failed to list drivers")
+        raise HTTPException(status_code=500, detail="Error al listar conductores")
 
 
 @router.get("/units")
@@ -88,8 +109,9 @@ def list_transport_units(admin: dict = Depends(verify_fleet_admin)):
     try:
         res = client.table("transport_units").select("id, unit_number, plate_number, created_at").eq("organization_id", org_id).execute()
         return {"units": res.data or []}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al listar unidades: {str(e)}")
+    except Exception:
+        logger.exception("Failed to list transport units")
+        raise HTTPException(status_code=500, detail="Error al listar unidades")
 
 
 @router.post("/units", status_code=201)
@@ -110,8 +132,9 @@ def create_transport_unit(
         }).execute()
 
         return res.data[0] if res.data else {"message": "Unidad creada"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al registrar unidad: {str(e)}")
+    except Exception:
+        logger.exception("Failed to create transport unit")
+        raise HTTPException(status_code=500, detail="Error al registrar unidad")
 
 
 @router.post("/camera-grants", status_code=201)
@@ -124,12 +147,33 @@ def grant_camera_access(
         raise HTTPException(status_code=500, detail="Database error")
 
     try:
+        camera = _camera_scope(client, payload.camera_id)
+        if not camera:
+            raise HTTPException(status_code=404, detail="Cámara no encontrada")
+
+        target = _profile_scope(client, payload.user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+
+        admin_org = admin.get("organization_id")
+        if admin_org:
+            if camera.get("organization_id") != admin_org:
+                raise HTTPException(status_code=403, detail="La cámara no pertenece a tu organización")
+            if target.get("organization_id") != admin_org:
+                raise HTTPException(status_code=403, detail="El usuario no pertenece a tu organización")
+        elif camera.get("user_id") != admin["id"]:
+            # Migration 009 pending: without organization scoping an admin can only share own cameras.
+            raise HTTPException(status_code=403, detail="Solo puedes compartir cámaras de tu organización")
+
         res = client.table("camera_access_grants").upsert({
             "camera_id": payload.camera_id,
             "user_id": payload.user_id,
             "granted_by": admin["id"]
-        }).execute()
+        }, on_conflict="camera_id,user_id").execute()
 
         return {"status": "granted", "grant": res.data[0] if res.data else None}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al otorgar acceso a la cámara: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed to grant camera access")
+        raise HTTPException(status_code=500, detail="Error al otorgar acceso a la cámara")

@@ -18,14 +18,15 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import android.app.Notification as SystemNotification
 
 class MyFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.i("FCM", "New FCM Token received: ${token.take(20)}...")
+        Log.i("FCM", "New FCM token received")
 
-        val sessionManager = SessionManager(applicationContext)
+        val sessionManager = SessionManager.getInstance(applicationContext)
         sessionManager.saveFCMToken(token)
 
         if (sessionManager.isLoggedIn()) {
@@ -39,10 +40,14 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
-        Log.i("FCM", "Message received from FCM: ${remoteMessage.notification?.title}")
+        Log.i("FCM", "Message received from FCM")
 
-        val title = remoteMessage.notification?.title ?: "¡Alerta de Movimiento!"
-        val body = remoteMessage.notification?.body ?: remoteMessage.data["description"] ?: "Se detectó movimiento en su cámara."
+        val eventType = remoteMessage.data["event_type"]
+        val title = remoteMessage.notification?.title
+            ?: if (eventType == "gun_detected") "¡Posible arma detectada!" else "¡Alerta de Movimiento!"
+        val body = remoteMessage.notification?.body
+            ?: remoteMessage.data["description"]
+            ?: if (eventType == "gun_detected") "Se detectó un posible arma en su cámara." else "Se detectó movimiento en su cámara."
         val cameraId = remoteMessage.data["camera_id"] ?: ""
 
         showNotification(title, body, cameraId)
@@ -70,12 +75,22 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             val channel = NotificationChannel(
                 channelId,
                 "Alertas de Movimiento",
-                NotificationManager.IMPORTANCE_DEFAULT // Default importance without heads-up banner
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Notificaciones de detección de movimiento con OpenCV"
+                description = "Notificaciones de movimiento y posibles armas"
+                lockscreenVisibility = SystemNotification.VISIBILITY_PRIVATE
             }
             notificationManager.createNotificationChannel(channel)
         }
+
+        // Lock screen and other apps see a generic message instead of the
+        // camera name, event type and description.
+        val publicNotification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_dialog_alert)
+            .setContentTitle("CameraMonitoring")
+            .setContentText("Tienes una nueva alerta de seguridad")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
 
         val notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_dialog_alert)
@@ -83,7 +98,9 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setContentText(body)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .build()
 
         try {

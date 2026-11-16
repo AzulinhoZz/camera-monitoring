@@ -1,8 +1,17 @@
 import json
+import os
 import urllib.request
 import urllib.error
 
 BASE_URL = "http://localhost:8000"
+
+
+def env_required(name):
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(f"Missing required environment variable: {name}")
+    return value
+
 
 def log(msg, status="INFO"):
     print(f"[{status}] {msg}")
@@ -35,8 +44,8 @@ def run_tests():
     log("DB health check passed: " + json.dumps(res))
 
     # 3. User 1 Login
-    user1_email = "admin@cameramonitoring.com"
-    user1_pass = "CameraMon123!"
+    user1_email = env_required("TEST_USER1_EMAIL")
+    user1_pass = env_required("TEST_USER1_PASSWORD")
     status, res = req("/auth/login", method="POST", data={"email": user1_email, "password": user1_pass})
     assert status == 200, f"Login failed for {user1_email}: {res}"
     token1 = res["access_token"]
@@ -93,21 +102,31 @@ def run_tests():
     log(f"List events passed. Total events for User 1: {events_list['total']}")
 
     # 11. Test User Isolation (User 2)
+    user2_email = env_required("TEST_USER2_EMAIL")
+    user2_pass = env_required("TEST_USER2_PASSWORD")
     import subprocess
     cmd = """
-import os, json
+import os
 from supabase import create_client
-client = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SECRET_KEY"])
+admin = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SECRET_KEY"])
+anon = create_client(os.environ["SUPABASE_URL"], os.environ.get("SUPABASE_ANON_KEY") or os.environ["SUPABASE_SECRET_KEY"])
+email = os.environ["TEST_USER2_EMAIL"]
 try:
-    client.auth.sign_up({"email": "user2@cameramonitoring.com", "password": "User2Pass123!"})
-except: pass
-for u in client.auth.admin.list_users():
-    if u.email == "user2@cameramonitoring.com":
-        client.auth.admin.update_user_by_id(u.id, {"email_confirm": True})
+    anon.auth.sign_up({"email": email, "password": os.environ["TEST_USER2_PASSWORD"]})
+except Exception:
+    pass
+for u in admin.auth.admin.list_users():
+    if u.email == email:
+        admin.auth.admin.update_user_by_id(u.id, {"email_confirm": True})
 """
-    subprocess.run(["docker", "compose", "exec", "-T", "api", "python", "-c", cmd])
+    subprocess.run(
+        ["docker", "compose", "exec", "-T",
+         "-e", "TEST_USER2_EMAIL", "-e", "TEST_USER2_PASSWORD",
+         "api", "python", "-c", cmd],
+        check=False,
+    )
 
-    status, u2_login = req("/auth/login", method="POST", data={"email": "user2@cameramonitoring.com", "password": "User2Pass123!"})
+    status, u2_login = req("/auth/login", method="POST", data={"email": user2_email, "password": user2_pass})
     assert status == 200, f"User 2 login failed: {u2_login}"
     token2 = u2_login["access_token"]
 

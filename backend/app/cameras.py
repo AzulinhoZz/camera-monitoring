@@ -1,3 +1,4 @@
+import logging
 import os
 from typing import Optional
 from urllib.parse import urlsplit
@@ -10,9 +11,22 @@ from app.auth import get_current_user
 from app.camera_config import config_store
 from app.connectivity_checker import check_and_update_camera
 from app.motion_detector import motion_manager
-from app.permissions import has_camera_access, get_authorized_camera_ids
+from app.net_guard import assert_rtsp_url_allowed
+from app.permissions import can_manage_camera, has_camera_access, get_authorized_camera_ids
+
+logger = logging.getLogger("cameras")
 
 router = APIRouter(prefix="/cameras", tags=["Cameras"])
+
+MAX_CAMERAS_PER_USER = max(1, int(os.getenv("MAX_CAMERAS_PER_USER", "10")))
+_STORAGE_BUCKETS = ("motion-evidence", "motion-clips")
+
+
+def _validate_rtsp_url(rtsp_url: str) -> None:
+    try:
+        assert_rtsp_url_allowed(rtsp_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 class CameraCreate(BaseModel):
@@ -25,6 +39,10 @@ class CameraUpdate(BaseModel):
     rtsp_url: Optional[str] = Field(None, min_length=1, max_length=2048)
 
 
+def _hls_base_url() -> str:
+    return os.getenv("HLS_BASE_URL", "http://10.0.2.2:8888").rstrip("/")
+
+
 def _format_camera(record: dict) -> dict:
     rtsp_url = record.get("rtsp_url", "")
     parsed = urlsplit(rtsp_url)
@@ -33,6 +51,7 @@ def _format_camera(record: dict) -> dict:
         path = f"cam_{record['id'][:8]}"
 
     cfg = config_store.get_config(record["id"])
+    stream_path = motion_manager.active_overlay_path(record["id"], path) or path
 
     return {
         "id": record["id"],
@@ -42,8 +61,8 @@ def _format_camera(record: dict) -> dict:
         "status": record.get("status", "online"),
         "last_seen_at": record.get("last_seen_at") or record.get("created_at"),
         "created_at": record.get("created_at"),
-        "stream_path": path,
-        "hls_url": f"http://10.0.2.2:8888/{path}/index.m3u8",
+        "stream_path": stream_path,
+        "hls_url": f"{_hls_base_url()}/{stream_path}/index.m3u8",
         "motion_enabled": cfg.get("motion_enabled", True)
     }
 
@@ -53,24 +72,25 @@ def create_camera(
     camera: CameraCreate,
     user: dict = Depends(get_current_user),
 ):
-    parsed = urlsplit(camera.rtsp_url)
-
-    if parsed.scheme not in ("rtsp", "rtsps") or not parsed.hostname:
-        raise HTTPException(
-            status_code=422,
-            detail="Se requiere una URL RTSP válida",
-        )
-
-    if parsed.username or parsed.password:
-        raise HTTPException(
-            status_code=422,
-            detail="Por ahora, utiliza una URL RTSP sin credenciales",
-        )
+    _validate_rtsp_url(camera.rtsp_url)
 
     client = create_client(
         os.environ["SUPABASE_URL"],
         os.environ["SUPABASE_SECRET_KEY"],
     )
+
+    owned = (
+        client.table("cameras")
+        .select("id")
+        .eq("user_id", user["id"])
+        .execute()
+        .data
+    ) or []
+    if len(owned) >= MAX_CAMERAS_PER_USER:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Alcanzaste el límite de {MAX_CAMERAS_PER_USER} cámaras por cuenta",
+        )
 
     insert_data = {
         "user_id": user["id"],
@@ -127,10 +147,11 @@ def list_cameras(user: dict = Depends(get_current_user)):
             "cameras": formatted,
         }
 
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to list cameras for user %s", user.get("id"))
         raise HTTPException(
             status_code=503,
-            detail=f"No se pudieron consultar las cámaras: {str(e)}",
+            detail="No se pudieron consultar las cámaras",
         )
 
 
@@ -159,10 +180,11 @@ def get_camera(camera_id: str, user: dict = Depends(get_current_user)):
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to fetch camera %s", camera_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al obtener la cámara: {str(e)}",
+            detail="Error al obtener la cámara",
         )
 
 
@@ -191,7 +213,9 @@ def get_camera_stream_url(camera_id: str, user: dict = Depends(get_current_user)
 @router.post("/{camera_id}/check-connection")
 def check_camera_connection_endpoint(camera_id: str, user: dict = Depends(get_current_user)):
     try:
-        if not has_camera_access(user, camera_id):
+        # Probing opens outbound connections and may start the detector, so a
+        # read-only grant is not enough.
+        if not can_manage_camera(user, camera_id):
             raise HTTPException(status_code=404, detail="Cámara no encontrada o no tiene permisos")
 
         client = create_client(
@@ -217,10 +241,11 @@ def check_camera_connection_endpoint(camera_id: str, user: dict = Depends(get_cu
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Connection check failed for camera %s", camera_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al verificar la conexión: {str(e)}",
+            detail="Error al verificar la conexión",
         )
 
 
@@ -231,7 +256,7 @@ def update_camera(
     user: dict = Depends(get_current_user),
 ):
     try:
-        if not has_camera_access(user, camera_id):
+        if not can_manage_camera(user, camera_id):
             raise HTTPException(status_code=404, detail="Cámara no encontrada o no tiene permisos")
 
         client = create_client(
@@ -256,17 +281,7 @@ def update_camera(
             update_data["name"] = camera_update.name.strip()
 
         if camera_update.rtsp_url is not None and camera_update.rtsp_url.strip():
-            parsed = urlsplit(camera_update.rtsp_url.strip())
-            if parsed.scheme not in ("rtsp", "rtsps") or not parsed.hostname:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Se requiere una URL RTSP válida",
-                )
-            if parsed.username or parsed.password:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Por ahora, utiliza una URL RTSP sin credenciales",
-                )
+            _validate_rtsp_url(camera_update.rtsp_url.strip())
             update_data["rtsp_url"] = camera_update.rtsp_url.strip()
 
         if not update_data:
@@ -294,23 +309,62 @@ def update_camera(
                     min_area=cfg.get("min_area", 1500),
                     threshold=cfg.get("threshold", 25),
                     cooldown_seconds=cfg.get("cooldown_seconds", 5.0),
+                    sensitivity_preset=cfg.get("sensitivity_preset", "medium"),
+                    schedule_type=cfg.get("schedule_type", "24/7"),
+                    schedule_days=cfg.get("schedule_days"),
+                    start_time=cfg.get("start_time", "00:00:00"),
+                    end_time=cfg.get("end_time", "23:59:59"),
+                    timezone=cfg.get("timezone", "America/Mexico_City"),
                 )
 
         return _format_camera(updated_record)
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to update camera %s", camera_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al actualizar la cámara: {str(e)}",
+            detail="Error al actualizar la cámara",
         )
+
+
+def _iter_storage_entries(client, bucket: str, prefix: str, depth: int = 0):
+    if depth > 3:
+        return
+    try:
+        entries = client.storage.from_(bucket).list(prefix) or []
+    except Exception as exc:
+        logger.warning(f"No se pudo listar {bucket}/{prefix}: {exc}")
+        return
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not name:
+            continue
+        child = f"{prefix}/{name}"
+        if entry.get("id") is None and entry.get("metadata") is None:
+            yield from _iter_storage_entries(client, bucket, child, depth + 1)
+        else:
+            yield child
+
+
+def _purge_camera_storage(client, owner_id: str, camera_id: str) -> None:
+    prefix = f"{owner_id}/{camera_id}"
+    for bucket in _STORAGE_BUCKETS:
+        paths = list(_iter_storage_entries(client, bucket, prefix))
+        for start in range(0, len(paths), 100):
+            try:
+                client.storage.from_(bucket).remove(paths[start:start + 100])
+            except Exception as exc:
+                logger.warning(f"No se pudieron borrar objetos de {bucket}: {exc}")
 
 
 @router.delete("/{camera_id}")
 def delete_camera(camera_id: str, user: dict = Depends(get_current_user)):
     try:
-        if not has_camera_access(user, camera_id):
+        if not can_manage_camera(user, camera_id):
             raise HTTPException(status_code=404, detail="Cámara no encontrada o no tiene permisos")
 
         client = create_client(
@@ -318,8 +372,19 @@ def delete_camera(camera_id: str, user: dict = Depends(get_current_user)):
             os.environ["SUPABASE_SECRET_KEY"],
         )
 
+        existing = (
+            client.table("cameras")
+            .select("id, user_id")
+            .eq("id", camera_id)
+            .execute()
+            .data
+        ) or []
+
         motion_manager.stop_detector(camera_id)
         config_store.delete_config(camera_id)
+
+        if existing:
+            _purge_camera_storage(client, existing[0]["user_id"], camera_id)
 
         client.table("cameras").delete().eq("id", camera_id).execute()
 
@@ -327,8 +392,9 @@ def delete_camera(camera_id: str, user: dict = Depends(get_current_user)):
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to delete camera %s", camera_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al eliminar la cámara: {str(e)}",
+            detail="Error al eliminar la cámara",
         )

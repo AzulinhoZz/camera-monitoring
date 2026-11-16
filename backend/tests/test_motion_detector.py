@@ -66,7 +66,7 @@ def test_cooldown_throttling(mocker=None):
     logged_events = []
 
     class TestWorker(MotionDetectorWorker):
-        def log_event_to_db(self, description):
+        def log_event_to_db(self, description, frame=None, event_type="motion_detected"):
             logged_events.append(description)
 
     worker = TestWorker(camera_id="cam_test", rtsp_url="rtsp://fake", cooldown_seconds=5.0)

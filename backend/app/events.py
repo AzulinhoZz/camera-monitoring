@@ -1,3 +1,4 @@
+import logging
 import os
 from datetime import datetime, timezone
 from typing import Optional
@@ -6,7 +7,9 @@ from pydantic import BaseModel, Field
 from supabase import create_client
 
 from app.auth import get_current_user
-from app.permissions import has_camera_access, get_authorized_camera_ids
+from app.permissions import has_camera_access, can_manage_camera, get_authorized_camera_ids
+
+logger = logging.getLogger("events")
 
 router = APIRouter(prefix="/events", tags=["Events"])
 
@@ -53,7 +56,7 @@ def list_events(
 
         result = (
             client.table("camera_events")
-            .select("id, camera_id, event_type, detected_at, description")
+            .select("id, camera_id, event_type, detected_at, description, evidence_path, clip_path, is_protected, review_status, reviewed_at")
             .in_("camera_id", target_ids)
             .order("detected_at", desc=True)
             .limit(100)
@@ -88,10 +91,11 @@ def list_events(
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to list events for user %s", user.get("id"))
         raise HTTPException(
             status_code=500,
-            detail=f"Error al listar los eventos: {str(e)}",
+            detail="Error al listar los eventos",
         )
 
 
@@ -116,13 +120,10 @@ def review_event_alert(
             raise HTTPException(status_code=403, detail="No tiene permisos para revisar este evento")
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        try:
-            client.table("camera_events").update({
-                "review_status": payload.review_status,
-                "reviewed_at": now_iso
-            }).eq("id", event_id).execute()
-        except Exception:
-            pass
+        client.table("camera_events").update({
+            "review_status": payload.review_status,
+            "reviewed_at": now_iso
+        }).eq("id", event_id).execute()
 
         return {
             "event_id": event_id,
@@ -132,10 +133,11 @@ def review_event_alert(
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to review event %s", event_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al registrar la revisión del evento: {str(e)}",
+            detail="Error al registrar la revisión del evento",
         )
 
 
@@ -152,7 +154,7 @@ def get_event_evidence(
 
         event_res = (
             client.table("camera_events")
-            .select("id, camera_id")
+            .select("id, camera_id, evidence_path")
             .eq("id", event_id)
             .execute()
         )
@@ -189,10 +191,11 @@ def get_event_evidence(
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to fetch evidence for event %s", event_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al obtener evidencia del evento: {str(e)}",
+            detail="Error al obtener evidencia del evento",
         )
 
 
@@ -209,7 +212,7 @@ def get_event_clip(
 
         event_res = (
             client.table("camera_events")
-            .select("id, camera_id")
+            .select("id, camera_id, clip_path")
             .eq("id", event_id)
             .execute()
         )
@@ -246,10 +249,11 @@ def get_event_clip(
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to fetch clip for event %s", event_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al obtener clip del evento: {str(e)}",
+            detail="Error al obtener clip del evento",
         )
 
 
@@ -259,7 +263,8 @@ def create_event(
     user: dict = Depends(get_current_user),
 ):
     try:
-        if not has_camera_access(user, event.camera_id):
+        # Creating events is a write; read-only grants must not inject alerts.
+        if not can_manage_camera(user, event.camera_id):
             raise HTTPException(status_code=403, detail="Cámara no encontrada o no pertenece al usuario")
 
         client = create_client(
@@ -293,8 +298,9 @@ def create_event(
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to create event for camera %s", event.camera_id)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al crear el evento: {str(e)}",
+            detail="Error al crear el evento",
         )

@@ -123,7 +123,7 @@ fun AddCameraScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Para MediaMTX local en el emulador, utilice: rtsp://10.0.2.2:8554/<nombre_camara>",
+                                text = "Si usas MediaMTX local en el emulador, la URL es: rtsp://10.0.2.2:8554/<nombre_camara>",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

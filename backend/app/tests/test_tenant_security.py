@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
@@ -70,6 +71,7 @@ class TestTenantSecurityAndRoles(unittest.TestCase):
         res = self.client.get("/events/ev_A/evidence", headers={"Authorization": "Bearer token_B"})
         self.assertEqual(res.status_code, 403)
 
+    @patch.dict(os.environ, {"SUPABASE_URL": "https://test.supabase.co", "SUPABASE_ANON_KEY": "test_anon_key"})
     @patch("app.auth.create_client")
     def test_public_signup_defaults_to_conductor_role(self, mock_create_client):
         mock_client = MagicMock()

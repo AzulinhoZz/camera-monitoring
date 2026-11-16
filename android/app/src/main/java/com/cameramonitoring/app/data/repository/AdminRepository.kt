@@ -12,7 +12,13 @@ class AdminRepository(
             if (response.isSuccessful && response.body() != null) {
                 Result.success(response.body()!!)
             } else {
-                Result.failure(Exception("Error al consultar resumen de flota (${response.code()})"))
+                val code = response.code()
+                val message = if (code == 403) {
+                    "Se requiere rol de Administrador de Flota"
+                } else {
+                    "Error al consultar resumen de flota ($code)"
+                }
+                Result.failure(Exception(message))
             }
         } catch (e: Exception) {
             Result.failure(e)

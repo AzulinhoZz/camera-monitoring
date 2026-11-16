@@ -48,7 +48,7 @@ def get_user_profile(user_id: str, email: str, metadata_name: Optional[str] = No
         return default_profile
 
 
-def has_camera_access(user: Dict[str, Any], camera_id: str) -> bool:
+def has_camera_access(user: Dict[str, Any], camera_id: str, allow_grants: bool = True) -> bool:
     client = get_supabase_client()
     if not client:
         return False
@@ -58,7 +58,7 @@ def has_camera_access(user: Dict[str, Any], camera_id: str) -> bool:
     org_id = user.get("organization_id")
 
     try:
-        # 1. Direct owner check
+        # 1. Direct owner check (columns available in the pre-009 schema)
         cam_res = client.table("cameras").select("id, user_id").eq("id", camera_id).execute()
         if not cam_res.data:
             return False
@@ -66,12 +66,21 @@ def has_camera_access(user: Dict[str, Any], camera_id: str) -> bool:
         cam = cam_res.data[0]
         if cam.get("user_id") == user_id:
             return True
+    except Exception as e:
+        logger.error(f"Error checking camera ownership for user {user_id} and camera {camera_id}: {e}")
+        return False
 
-        # 2. Fleet Admin check
-        if role == "administrador_flota" and org_id and cam.get("organization_id") == org_id:
-            return True
+    # 2. Fleet Admin check (requires organization_id from migration 009)
+    if role == "administrador_flota" and org_id:
+        try:
+            org_res = client.table("cameras").select("organization_id").eq("id", camera_id).execute()
+            if org_res.data and org_res.data[0].get("organization_id") == org_id:
+                return True
+        except Exception as e:
+            logger.warning(f"Fleet admin camera check failed for camera {camera_id} (is migration 009 applied?): {e}")
 
-        # 3. Explicit access grant check
+    # 3. Explicit access grant check
+    if allow_grants:
         try:
             grant_res = client.table("camera_access_grants").select("id").eq("camera_id", camera_id).eq("user_id", user_id).execute()
             if grant_res.data and len(grant_res.data) > 0:
@@ -79,11 +88,12 @@ def has_camera_access(user: Dict[str, Any], camera_id: str) -> bool:
         except Exception:
             pass
 
-        return False
+    return False
 
-    except Exception as e:
-        logger.error(f"Error checking camera access for user {user_id} and camera {camera_id}: {e}")
-        return False
+
+def can_manage_camera(user: Dict[str, Any], camera_id: str) -> bool:
+    """Only the owner or the camera organization's fleet admin may mutate it."""
+    return has_camera_access(user, camera_id, allow_grants=False)
 
 
 def get_authorized_camera_ids(user: Dict[str, Any]) -> List[str]:

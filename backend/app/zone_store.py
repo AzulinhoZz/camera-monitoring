@@ -6,6 +6,8 @@ from supabase import create_client
 
 logger = logging.getLogger("zone_store")
 
+MAX_ZONES_PER_CAMERA = max(1, int(os.getenv("MAX_ZONES_PER_CAMERA", "20")))
+
 
 def validate_polygon(points: List[Dict[str, float]]) -> bool:
     """
@@ -77,6 +79,9 @@ class ZoneStore:
     def add_zone(self, camera_id: str, name: str, polygon: List[Dict[str, float]]) -> Dict[str, Any]:
         if not validate_polygon(polygon):
             raise ValueError("Polígono inválido. Se requieren al menos 3 puntos con coordenadas normalizadas entre 0.0 y 1.0.")
+
+        if len(self.get_zones(camera_id)) >= MAX_ZONES_PER_CAMERA:
+            raise ValueError(f"Límite de {MAX_ZONES_PER_CAMERA} zonas por cámara alcanzado.")
 
         client = self._get_supabase_client()
         if client:

@@ -3,5 +3,21 @@ rtsp: true
 rtspAddress: :8554
 hls: true
 hlsAddress: :8888
+# Low-latency HLS: parts every 200ms instead of whole 1s segments, so the
+# player can start ~1s behind the live edge instead of 3-5s.
+hlsVariant: lowLatency
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentCount: 7
+# Start the muxer as soon as a publisher arrives instead of on first request.
+hlsAlwaysRemux: true
+# Every read/publish is authorized by the FastAPI backend. The address can be
+# overridden with MTX_AUTHHTTPADDRESS (Docker uses http://api:8000/...).
+authMethod: http
+authHTTPAddress: http://127.0.0.1:8000/auth/mediamtx
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
 paths:
   all_others:

@@ -9,6 +9,12 @@
 **/*service-account*.json
 **/*service_account*.json
 
+# Material TLS local de MediaMTX (nunca se versiona)
+auto.crt
+auto.key
+**/auto.crt
+**/auto.key
+
 # Android
 .gradle/
 **/.gradle/
@@ -30,6 +36,7 @@ venv/
 # Archivos locales
 .DS_Store
 *.log
+.dev/
 
 # Configuraciones locales de cámaras
 backend/app/camera_configs.json

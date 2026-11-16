@@ -58,7 +58,8 @@ class AdminViewModel(
                     loadFleetData()
                 },
                 onFailure = { ex ->
-                    _uiState.value = currentState.copy(statusMessage = ex.message ?: "Error al registrar unidad")
+                    val latest = _uiState.value as? AdminUiState.Success ?: currentState
+                    _uiState.value = latest.copy(statusMessage = ex.message ?: "Error al registrar unidad")
                 }
             )
         }

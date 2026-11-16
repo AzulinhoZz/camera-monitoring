@@ -1,3 +1,6 @@
+-- DEPRECATED: this copy is stale. Apply backend/migrations/009_roles_and_organizations.sql,
+-- which adds FORCE ROW LEVEL SECURITY and REVOKE statements missing here.
+
 BEGIN;
 
 -- Migration: Add roles, organizations, transport units, camera access grants, and interactive alert review status

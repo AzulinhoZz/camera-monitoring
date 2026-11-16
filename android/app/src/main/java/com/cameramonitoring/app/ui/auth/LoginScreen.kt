@@ -45,10 +45,19 @@ fun LoginScreen(
 
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var forgotEmail by remember { mutableStateOf("") }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState) {
-        if (uiState is AuthUiState.Success) {
-            onLoginSuccess()
+        when (val state = uiState) {
+            is AuthUiState.Success -> {
+                if (state.authenticated) {
+                    onLoginSuccess()
+                } else if (!state.message.isNullOrBlank()) {
+                    snackbarHostState.showSnackbar(state.message)
+                    viewModel.consumeMessage()
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -59,6 +68,10 @@ fun LoginScreen(
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
         Card(
             modifier = Modifier
                 .fillMaxWidth()

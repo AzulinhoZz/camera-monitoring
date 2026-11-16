@@ -34,6 +34,8 @@ sealed interface StreamUiState {
         val isScheduleActive: Boolean = true,
         val zones: List<DetectionZone> = emptyList(),
         val recentEvents: List<CameraEvent> = emptyList(),
+        val referenceImageUrl: String? = null,
+        val gunAlert: CameraEvent? = null,
         val statusMessage: String? = null
     ) : StreamUiState
     data class Error(val message: String) : StreamUiState
@@ -48,6 +50,7 @@ class LiveStreamViewModel(
     val uiState: StateFlow<StreamUiState> = _uiState.asStateFlow()
 
     private var pollingJob: Job? = null
+    private val seenGunEventIds = mutableSetOf<String>()
 
     fun loadCamera(cameraId: String) {
         viewModelScope.launch {
@@ -76,6 +79,18 @@ class LiveStreamViewModel(
                     val eventsRes = eventRepository.getEvents(cameraId)
                     val initialEvents = eventsRes.getOrNull() ?: emptyList()
 
+                    // Existing alerts must not pop the "call the police" dialog
+                    // just because the screen was opened after the fact.
+                    seenGunEventIds.clear()
+                    seenGunEventIds.addAll(
+                        initialEvents.filter { it.eventType == "gun_detected" }.map { it.id }
+                    )
+
+                    // Latest evidence frame doubles as visual reference for drawing zones.
+                    val referenceImageUrl = initialEvents
+                        .firstOrNull { it.hasEvidence || it.evidencePath != null }
+                        ?.let { eventRepository.getEventEvidence(it.id).getOrNull()?.signedUrl }
+
                     _uiState.value = StreamUiState.Success(
                         camera = camera,
                         isDetectingMotion = isActive,
@@ -91,7 +106,8 @@ class LiveStreamViewModel(
                         timezone = tz,
                         isScheduleActive = schedActive,
                         zones = zones,
-                        recentEvents = initialEvents
+                        recentEvents = initialEvents,
+                        referenceImageUrl = referenceImageUrl
                     )
 
                     startEventPolling(cameraId)
@@ -124,15 +140,18 @@ class LiveStreamViewModel(
             )
             result.fold(
                 onSuccess = { status ->
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         isDetectingMotion = status.isActive,
                         motionEnabled = newDetectState,
                         isScheduleActive = status.isScheduleActive,
                         statusMessage = if (newDetectState) "Monitoreo habilitado" else "Monitoreo pausado"
                     )
+                    refreshCameraStream(cameraId, waitingForOverlay = newDetectState)
                 },
                 onFailure = {
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         statusMessage = "Error al actualizar configuración"
                     )
                 }
@@ -153,11 +172,12 @@ class LiveStreamViewModel(
         timezone: String
     ) {
         val currentState = _uiState.value as? StreamUiState.Success ?: return
+        val action = if (currentState.motionEnabled) "start" else "update"
 
         viewModelScope.launch {
             val result = eventRepository.triggerMotionDetection(
                 cameraId = cameraId,
-                action = "start",
+                action = action,
                 sensitivityPreset = sensitivityPreset,
                 minArea = minArea,
                 threshold = threshold,
@@ -170,9 +190,10 @@ class LiveStreamViewModel(
             )
             result.fold(
                 onSuccess = { status ->
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         isDetectingMotion = status.isActive,
-                        motionEnabled = true,
+                        motionEnabled = latest.motionEnabled,
                         minArea = status.minArea,
                         threshold = status.threshold,
                         cooldownSeconds = status.cooldownSeconds,
@@ -187,7 +208,8 @@ class LiveStreamViewModel(
                     )
                 },
                 onFailure = { ex ->
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         statusMessage = ex.message ?: "Error al guardar configuración"
                     )
                 }
@@ -207,13 +229,15 @@ class LiveStreamViewModel(
             res.fold(
                 onSuccess = {
                     val updatedZonesRes = eventRepository.getZones(cameraId)
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         zones = updatedZonesRes.getOrNull() ?: emptyList(),
                         statusMessage = "Zona de detección guardada correctamente"
                     )
                 },
                 onFailure = { ex ->
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         statusMessage = ex.message ?: "Error al guardar la zona"
                     )
                 }
@@ -228,13 +252,15 @@ class LiveStreamViewModel(
             res.fold(
                 onSuccess = {
                     val updatedZonesRes = eventRepository.getZones(cameraId)
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         zones = updatedZonesRes.getOrNull() ?: emptyList(),
                         statusMessage = "Zona eliminada"
                     )
                 },
                 onFailure = { ex ->
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         statusMessage = ex.message ?: "Error al eliminar la zona"
                     )
                 }
@@ -248,17 +274,31 @@ class LiveStreamViewModel(
             val res = eventRepository.clearAllZones(cameraId)
             res.fold(
                 onSuccess = {
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         zones = emptyList(),
                         statusMessage = "Detección en toda la imagen activada"
                     )
                 },
                 onFailure = { ex ->
-                    _uiState.value = currentState.copy(
+                    val latest = _uiState.value as? StreamUiState.Success ?: currentState
+                    _uiState.value = latest.copy(
                         statusMessage = ex.message ?: "Error al restaurar detección completa"
                     )
                 }
             )
+        }
+    }
+
+    private fun refreshCameraStream(cameraId: String, waitingForOverlay: Boolean) {
+        viewModelScope.launch {
+            // The backend switches hls_url to the annotated path once its
+            // publisher has pushed the first frame.
+            if (waitingForOverlay) delay(2000)
+            cameraRepository.getCameraDetails(cameraId).onSuccess { camera ->
+                val latest = _uiState.value as? StreamUiState.Success ?: return@onSuccess
+                _uiState.value = latest.copy(camera = camera)
+            }
         }
     }
 
@@ -271,11 +311,24 @@ class LiveStreamViewModel(
                 eventsRes.getOrNull()?.let { events ->
                     val state = _uiState.value as? StreamUiState.Success
                     if (state != null) {
-                        _uiState.value = state.copy(recentEvents = events)
+                        val gunEvents = events.filter { it.eventType == "gun_detected" }
+                        val newGunEvent = gunEvents.firstOrNull { it.id !in seenGunEventIds }
+                        if (newGunEvent != null) {
+                            seenGunEventIds.addAll(gunEvents.map { it.id })
+                        }
+                        _uiState.value = state.copy(
+                            recentEvents = events,
+                            gunAlert = newGunEvent ?: state.gunAlert
+                        )
                     }
                 }
             }
         }
+    }
+
+    fun dismissGunAlert() {
+        val currentState = _uiState.value as? StreamUiState.Success ?: return
+        _uiState.value = currentState.copy(gunAlert = null)
     }
 
     fun dismissStatusMessage() {
@@ -283,8 +336,13 @@ class LiveStreamViewModel(
         _uiState.value = currentState.copy(statusMessage = null)
     }
 
+    fun stopPolling() {
+        pollingJob?.cancel()
+        pollingJob = null
+    }
+
     override fun onCleared() {
         super.onCleared()
-        pollingJob?.cancel()
+        stopPolling()
     }
 }

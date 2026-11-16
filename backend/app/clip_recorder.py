@@ -18,16 +18,31 @@ _active_recordings_semaphore = threading.Semaphore(MAX_CONCURRENT_RECORDINGS)
 
 class FrameRingBuffer:
     """Thread-safe circular frame buffer preserving ~5 seconds of pre-event frames."""
-    def __init__(self, maxlen: int = 75):
+    def __init__(self, maxlen: int = 75, max_width: int = 640):
         self.buffer = collections.deque(maxlen=maxlen)
         self.lock = threading.Lock()
+        self.max_width = max_width
+
+    def _downscale(self, frame: np.ndarray) -> np.ndarray:
+        if self.max_width <= 0:
+            return frame
+        height, width = frame.shape[:2]
+        if width <= self.max_width:
+            return frame
+        scale = self.max_width / float(width)
+        return cv2.resize(
+            frame,
+            (self.max_width, max(1, int(round(height * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
 
     def append(self, frame: np.ndarray):
         if frame is None or frame.size == 0:
             return
         with self.lock:
-            # Store a low-cost copy
-            self.buffer.append(frame.copy())
+            # Store a low-cost copy, downscaled so a full pre-event window does
+            # not retain dozens of full-resolution frames in memory.
+            self.buffer.append(self._downscale(frame).copy())
 
     def get_frames_copy(self) -> List[np.ndarray]:
         with self.lock:
@@ -52,7 +67,8 @@ def record_and_upload_clip(
         logger.warning(f"Max concurrent clip recordings reached ({MAX_CONCURRENT_RECORDINGS}). Skipping clip for event {event_id}.")
         return
 
-    tmp_mp4_path = os.path.join(tempfile.gettempdir(), f"clip_{event_id}.mp4")
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4", prefix="clip_", dir=tempfile.gettempdir()) as tmp_file:
+        tmp_mp4_path = tmp_file.name
     video_writer = None
 
     try:

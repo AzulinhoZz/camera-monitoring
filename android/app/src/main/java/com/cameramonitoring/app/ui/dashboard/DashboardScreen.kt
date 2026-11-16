@@ -19,6 +19,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cameramonitoring.app.data.model.Camera
+import com.cameramonitoring.app.ui.common.AppBottomBar
+import com.cameramonitoring.app.ui.common.MainTab
+import com.cameramonitoring.app.ui.common.displayCameraUrl
+import com.cameramonitoring.app.ui.common.formatEventTimestamp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -28,9 +32,7 @@ fun DashboardScreen(
     userEmail: String,
     onAddCameraClick: () -> Unit,
     onCameraSelect: (String) -> Unit,
-    onEventsClick: () -> Unit,
-    onStorageClick: () -> Unit,
-    onAccountClick: () -> Unit
+    onNavigateTab: (MainTab) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -72,34 +74,7 @@ fun DashboardScreen(
             )
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                NavigationBarItem(
-                    selected = true,
-                    onClick = { },
-                    icon = { Icon(Icons.Default.Videocam, contentDescription = null) },
-                    label = { Text("Mis cámaras", fontSize = 11.sp) }
-                )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = onEventsClick,
-                    icon = { Icon(Icons.Default.Notifications, contentDescription = null) },
-                    label = { Text("Alertas", fontSize = 11.sp) }
-                )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = onStorageClick,
-                    icon = { Icon(Icons.Default.SdCard, contentDescription = null) },
-                    label = { Text("Fotos/Clips", fontSize = 11.sp) }
-                )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = onAccountClick,
-                    icon = { Icon(Icons.Default.Person, contentDescription = null) },
-                    label = { Text("Mi cuenta", fontSize = 11.sp) }
-                )
-            }
+            AppBottomBar(selected = MainTab.CAMERAS, onSelect = onNavigateTab)
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
@@ -190,14 +165,14 @@ fun DashboardScreen(
                             }
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = "No hay cámaras registradas",
+                                text = "Aún no tienes cámaras",
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Toque el botón + para agregar su primera cámara.",
+                                text = "Toca \"Agregar cámara\" para registrar la primera.",
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -206,7 +181,7 @@ fun DashboardScreen(
                         val connectedCount = state.cameras.count { it.status.lowercase() == "online" }
 
                         LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -225,7 +200,11 @@ fun DashboardScreen(
                                     ) {
                                         Column {
                                             Text("Resumen de la Unidad", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                            Text("${state.cameras.size} cámara(s) registrada(s)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = if (state.cameras.size == 1) "1 cámara registrada" else "${state.cameras.size} cámaras registradas",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
 
                                         Surface(
@@ -233,7 +212,7 @@ fun DashboardScreen(
                                             shape = RoundedCornerShape(20.dp)
                                         ) {
                                             Text(
-                                                text = "$connectedCount Conectada(s)",
+                                                text = "Conectadas: $connectedCount",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.secondary,
@@ -340,7 +319,7 @@ fun CameraCardItem(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = camera.rtspUrl,
+                            text = displayCameraUrl(camera.rtspUrl),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -404,7 +383,7 @@ fun CameraCardItem(
                     if (camera.lastSeenAt != null) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Última conexión: ${camera.lastSeenAt.take(19).replace("T", " ")}",
+                            text = "Última conexión: ${formatEventTimestamp(camera.lastSeenAt)}",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -510,7 +489,7 @@ fun ConfirmDeleteDialog(
         onDismissRequest = onDismiss,
         title = { Text("¿Eliminar cámara?", fontWeight = FontWeight.Bold) },
         text = {
-            Text("¿Está seguro de que desea eliminar '${camera.name}'? Se detendrá la vigilancia de movimiento asociada.")
+            Text("¿Seguro que quieres eliminar '${camera.name}'? Se detendrá la vigilancia de movimiento asociada.")
         },
         confirmButton = {
             Button(

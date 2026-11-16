@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Optional, List
 from datetime import datetime, time
 try:
@@ -7,6 +8,8 @@ except ImportError:
     from backports.zoneinfo import ZoneInfo
 
 logger = logging.getLogger("schedule_evaluator")
+
+_TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$")
 
 SENSITIVITY_PRESETS = {
     "low": {"min_area": 3000, "threshold": 35, "cooldown_seconds": 10.0},
@@ -26,14 +29,20 @@ DAY_MAP = {
 
 
 def parse_time_str(time_str: str) -> time:
-    """Parses time string HH:MM or HH:MM:SS into datetime.time object."""
+    """Parses a validated HH:MM or HH:MM:SS string into datetime.time."""
     if not time_str:
         return time(0, 0)
-    parts = time_str.strip().split(":")
-    h = int(parts[0]) if len(parts) > 0 else 0
-    m = int(parts[1]) if len(parts) > 1 else 0
-    s = int(parts[2]) if len(parts) > 2 else 0
-    return time(h, m, s)
+    normalized = time_str.strip()
+    if not _TIME_PATTERN.match(normalized):
+        raise ValueError(f"Invalid time format: {time_str!r}")
+    parts = [int(part) for part in normalized.split(":")]
+    while len(parts) < 3:
+        parts.append(0)
+    return time(parts[0], parts[1], parts[2])
+
+
+def is_valid_time_str(time_str: str) -> bool:
+    return bool(time_str) and bool(_TIME_PATTERN.match(time_str.strip()))
 
 
 def is_schedule_active(
@@ -66,8 +75,12 @@ def is_schedule_active(
         return False
 
     current_time = now_local.time()
-    start_t = parse_time_str(start_time_str)
-    end_t = parse_time_str(end_time_str)
+    try:
+        start_t = parse_time_str(start_time_str)
+        end_t = parse_time_str(end_time_str)
+    except ValueError as e:
+        logger.warning(f"Invalid schedule time for camera, disabling detection window: {e}")
+        return False
 
     if start_t <= end_t:
         # Standard day time range (e.g. 08:00 to 18:00)

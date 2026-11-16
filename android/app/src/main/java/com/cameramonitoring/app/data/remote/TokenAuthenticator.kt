@@ -4,6 +4,7 @@ import android.util.Log
 import com.cameramonitoring.app.data.local.SessionManager
 import com.cameramonitoring.app.data.model.RefreshRequest
 import okhttp3.Authenticator
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -18,6 +19,9 @@ class TokenAuthenticator(
     private val onSessionExpired: (() -> Unit)? = null
 ) : Authenticator {
 
+    private val baseHost: String? = baseUrl.toHttpUrlOrNull()?.host
+    private val authPaths = setOf("/auth/login", "/auth/refresh", "/auth/register", "/auth/forgot-password")
+
     private val refreshApiService: ApiService by lazy {
         val client = OkHttpClient.Builder().build()
         Retrofit.Builder()
@@ -29,24 +33,26 @@ class TokenAuthenticator(
     }
 
     override fun authenticate(route: Route?, response: Response): Request? {
-        val path = response.request.url.encodedPath
+        val requestUrl = response.request.url
 
-        // Task 6: Never attempt token refresh if 401 comes from login or refresh requests
-        if (path.contains("/auth/login") || path.contains("/auth/refresh")) {
+        // Never attempt token refresh for the auth endpoints themselves, and only
+        // trust the check when the 401 comes from our own API host.
+        if (requestUrl.encodedPath in authPaths && (baseHost == null || requestUrl.host == baseHost)) {
             return null
         }
 
-        // Task 5: Avoid infinite loops - retry at most once
+        // Avoid infinite loops - retry at most once
         if (responseCount(response) >= 2) {
             Log.w("TokenAuthenticator", "Request failed twice with 401. Aborting retry.")
             return null
         }
 
         synchronized(this) {
+            val epoch = sessionManager.sessionEpoch()
             val currentToken = sessionManager.getAccessToken()
             val requestToken = response.request.header("Authorization")?.replace("Bearer ", "")
 
-            // Task 5: Avoid simultaneous refresh requests. If another thread already refreshed token, use it immediately
+            // If another thread already refreshed the token, use it immediately
             if (!currentToken.isNullOrBlank() && currentToken != requestToken) {
                 return response.request.newBuilder()
                     .header("Authorization", "Bearer $currentToken")
@@ -56,7 +62,7 @@ class TokenAuthenticator(
             val refreshToken = sessionManager.getSession()?.refreshToken
             if (refreshToken.isNullOrBlank()) {
                 Log.w("TokenAuthenticator", "No refresh token available. Clearing session.")
-                handleRefreshFailure()
+                handleRefreshFailure(epoch)
                 return null
             }
 
@@ -67,26 +73,39 @@ class TokenAuthenticator(
                 if (refreshResponse.isSuccessful && refreshResponse.body() != null) {
                     val body = refreshResponse.body()!!
                     val newAccessToken = body.accessToken
-                    if (!newAccessToken.isNullOrBlank()) {
+                    if (sessionManager.sessionEpoch() != epoch) {
+                        // Logout (or a new login) happened while the refresh was in flight.
+                        Log.i("TokenAuthenticator", "Session changed during refresh; discarding result")
+                        null
+                    } else if (!newAccessToken.isNullOrBlank()) {
                         Log.i("TokenAuthenticator", "Token refreshed successfully")
                         sessionManager.saveSession(
                             accessToken = newAccessToken,
                             refreshToken = body.refreshToken ?: refreshToken,
                             userId = body.user?.id ?: sessionManager.getSession()?.userId ?: "",
-                            userEmail = body.user?.email ?: sessionManager.getSession()?.userEmail
+                            userEmail = body.user?.email ?: sessionManager.getSession()?.userEmail,
+                            fullName = sessionManager.getSession()?.fullName,
+                            role = body.user?.role ?: sessionManager.getSession()?.role
                         )
 
                         response.request.newBuilder()
                             .header("Authorization", "Bearer $newAccessToken")
                             .build()
                     } else {
-                        handleRefreshFailure()
+                        handleRefreshFailure(epoch)
                         null
                     }
                 } else {
-                    Log.w("TokenAuthenticator", "Token refresh request rejected with code: ${refreshResponse.code()}")
-                    handleRefreshFailure()
-                    null
+                    val code = refreshResponse.code()
+                    Log.w("TokenAuthenticator", "Token refresh request rejected with code: $code")
+                    if (code >= 500 || code == 429) {
+                        // Auth service outage or throttling: keep the session so a
+                        // later request can retry instead of logging the user out.
+                        null
+                    } else {
+                        handleRefreshFailure(epoch)
+                        null
+                    }
                 }
             } catch (e: IOException) {
                 Log.e("TokenAuthenticator", "Network exception during token refresh", e)
@@ -95,7 +114,10 @@ class TokenAuthenticator(
         }
     }
 
-    private fun handleRefreshFailure() {
+    private fun handleRefreshFailure(epoch: Long) {
+        if (sessionManager.sessionEpoch() != epoch) {
+            return
+        }
         sessionManager.clearSession()
         onSessionExpired?.invoke()
     }

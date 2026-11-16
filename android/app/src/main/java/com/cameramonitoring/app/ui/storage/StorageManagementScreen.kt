@@ -7,7 +7,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
@@ -24,28 +23,36 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cameramonitoring.app.ui.common.AppBottomBar
+import com.cameramonitoring.app.ui.common.MainTab
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StorageManagementScreen(
     viewModel: StorageViewModel,
-    onBackClick: () -> Unit
+    onNavigateTab: (MainTab) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showCleanupConfirmation by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.loadStorageStats()
     }
 
+    val statusMessage = (uiState as? StorageUiState.Success)?.statusMessage
+    LaunchedEffect(statusMessage) {
+        if (!statusMessage.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(statusMessage)
+            viewModel.dismissStatusMessage()
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Gestión de Almacenamiento", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
-                    }
-                },
+                title = { Text("Grabaciones y almacenamiento", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(onClick = { viewModel.loadStorageStats() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
@@ -55,6 +62,9 @@ fun StorageManagementScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
+        },
+        bottomBar = {
+            AppBottomBar(selected = MainTab.STORAGE, onSelect = onNavigateTab)
         }
     ) { paddingValues ->
         Box(
@@ -101,14 +111,30 @@ fun StorageManagementScreen(
                 is StorageUiState.Success -> {
                     val stats = state.stats
 
-                    if (state.statusMessage != null) {
+                    if (showCleanupConfirmation) {
                         AlertDialog(
-                            onDismissRequest = { viewModel.dismissStatusMessage() },
-                            title = { Text("Información de Almacenamiento", fontWeight = FontWeight.Bold) },
-                            text = { Text(state.statusMessage) },
+                            onDismissRequest = { showCleanupConfirmation = false },
+                            title = { Text("¿Eliminar grabaciones vencidas?", fontWeight = FontWeight.Bold) },
+                            text = {
+                                Text(
+                                    "Se borrarán permanentemente las fotos y videos que superaron el período de retención. " +
+                                        "Los eventos protegidos no se eliminan. Esta acción no se puede deshacer."
+                                )
+                            },
                             confirmButton = {
-                                TextButton(onClick = { viewModel.dismissStatusMessage() }) {
-                                    Text("Entendido")
+                                Button(
+                                    onClick = {
+                                        showCleanupConfirmation = false
+                                        viewModel.runCleanup(dryRun = false)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                ) {
+                                    Text("Eliminar")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showCleanupConfirmation = false }) {
+                                    Text("Cancelar")
                                 }
                             }
                         )
@@ -147,7 +173,7 @@ fun StorageManagementScreen(
                                 Spacer(modifier = Modifier.height(16.dp))
 
                                 Text(
-                                    text = "${stats.totalStorageMb} MB Utilizados",
+                                    text = "${stats.totalStorageMb} MB utilizados",
                                     fontSize = 24.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
@@ -166,7 +192,7 @@ fun StorageManagementScreen(
                                     )
                                     StorageStatBadge(
                                         icon = Icons.Default.Movie,
-                                        label = "Videos MP4",
+                                        label = "Videos",
                                         value = "${stats.clipsCount}"
                                     )
                                     StorageStatBadge(
@@ -209,6 +235,7 @@ fun StorageManagementScreen(
                                     listOf(7, 15, 30, 90).forEach { days ->
                                         FilterChip(
                                             selected = stats.retentionDays == days,
+                                            enabled = !state.isRunning,
                                             onClick = {
                                                 viewModel.updateRetentionPolicy(
                                                     retentionDays = days,
@@ -240,6 +267,7 @@ fun StorageManagementScreen(
 
                                     Switch(
                                         checked = stats.autoCleanupEnabled,
+                                        enabled = !state.isRunning,
                                         onCheckedChange = { enabled ->
                                             viewModel.updateRetentionPolicy(
                                                 retentionDays = stats.retentionDays,
@@ -277,25 +305,35 @@ fun StorageManagementScreen(
 
                                 OutlinedButton(
                                     onClick = { viewModel.runCleanup(dryRun = true) },
+                                    enabled = !state.isRunning,
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Simular Limpieza (Dry Run)")
+                                    Text("Simular limpieza")
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 Button(
-                                    onClick = { viewModel.runCleanup(dryRun = false) },
+                                    onClick = { showCleanupConfirmation = true },
+                                    enabled = !state.isRunning,
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                                 ) {
-                                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    if (state.isRunning) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onError
+                                        )
+                                    } else {
+                                        Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Ejecutar Limpieza Manual de Vencidos")
+                                    Text(if (state.isRunning) "Procesando..." else "Eliminar grabaciones vencidas")
                                 }
                             }
                         }

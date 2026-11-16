@@ -2,17 +2,29 @@ services:
   api:
     build: ./backend
     ports:
-      - "8000:8000"
+      # Loopback by default: use BIND_ADDR=0.0.0.0 only on a trusted LAN.
+      - "${BIND_ADDR:-127.0.0.1}:8000:8000"
     volumes:
       - ./backend/app:/code/app
+      - ./backend/models:/code/models:ro
     env_file:
       - .env
+    environment:
+      MEDIAMTX_RTSP_PUBLISH_URL: rtsp://mediamtx:8554
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
     restart: unless-stopped
   mediamtx:
-    image: bluenviron/mediamtx:1
+    image: bluenviron/mediamtx@sha256:59e43552f3be43695b70c19424dc2a42fcec18075f88d91561a24ac5d70a586c
     ports:
-      - "8554:8554"
-      - "8888:8888"
+      - "${BIND_ADDR:-127.0.0.1}:8554:8554"
+      - "${BIND_ADDR:-127.0.0.1}:8888:8888"
     volumes:
       - ./gateway/mediamtx.yml:/mediamtx.yml:ro
+    environment:
+      MTX_AUTHHTTPADDRESS: http://api:8000/auth/mediamtx
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
     restart: unless-stopped
