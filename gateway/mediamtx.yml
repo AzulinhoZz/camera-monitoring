@@ -1,4 +1,9 @@
 logLevel: info
+# Only RTSP (publish) and HLS (playback) are used by this project.
+rtmp: false
+webrtc: false
+srt: false
+moq: false
 rtsp: true
 rtspAddress: :8554
 hls: true
