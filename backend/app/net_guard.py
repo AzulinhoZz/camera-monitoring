@@ -60,7 +60,8 @@ def assert_host_allowed(hostname: str) -> None:
             continue
         if _is_blocked_address(ip):
             raise ValueError(
-                "El host de la cámara apunta a una red privada o interna no permitida"
+                "El host de la cámara apunta a una red privada o interna no permitida. "
+                "Activa ALLOW_PRIVATE_RTSP_HOSTS=true solo si las cámaras están en tu LAN."
             )
 
 
